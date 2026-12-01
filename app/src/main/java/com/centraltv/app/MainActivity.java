@@ -23,7 +23,7 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
 
-    // MANTENHA AQUI O SEU LINK DO GITHUB PAGES:
+    // COLE AQUI O SEU LINK REAL DO GITHUB PAGES:
     private static final String APP_URL = "https://jmsoldera.github.io/centraltv/";
 
     private FrameLayout rootLayout;
@@ -63,9 +63,6 @@ public class MainActivity extends Activity {
     }
 
     private void configureWebView() {
-        // Aceleração de vídeo por hardware (evita tela preta em vários streams)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -124,7 +121,7 @@ public class MainActivity extends Activity {
                 exitCustomFullscreen();
             }
 
-            // Libera DRM (Widevine / Encrypted Media) para canais que ficavam com tela preta e só áudio
+            // Libera DRM (Widevine / Encrypted Media) na WebView
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> {
@@ -182,7 +179,6 @@ public class MainActivity extends Activity {
         enableImmersiveMode();
     }
 
-    /* Captura o controle remoto ANTES do iframe para nenhum player travar os comandos */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
