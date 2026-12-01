@@ -4,11 +4,14 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -19,7 +22,7 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
 
-    // COLE AQUI O LINK DO SEU GITHUB PAGES:
+    // MANTENHA AQUI O SEU LINK DO GITHUB PAGES:
     private static final String APP_URL = "https://jmsoldera.github.io/centraltv/";
 
     private FrameLayout rootLayout;
@@ -78,6 +81,9 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
+        // Ponte nativa para simular toque real no player via controle remoto
+        webView.addJavascriptInterface(new TvBridge(), "AndroidTV");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -118,6 +124,29 @@ public class MainActivity extends Activity {
         });
     }
 
+    private class TvBridge {
+        @JavascriptInterface
+        public void tap(final float xRatio, final float yRatio) {
+            runOnUiThread(() -> {
+                View target = (customView != null) ? customView : webView;
+                if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0) return;
+
+                float clampedX = Math.max(0f, Math.min(1f, xRatio));
+                float clampedY = Math.max(0f, Math.min(1f, yRatio));
+                float x = target.getWidth() * clampedX;
+                float y = target.getHeight() * clampedY;
+
+                long now = SystemClock.uptimeMillis();
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+                MotionEvent up = MotionEvent.obtain(now, now + 80, MotionEvent.ACTION_UP, x, y, 0);
+                target.dispatchTouchEvent(down);
+                target.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+            });
+        }
+    }
+
     private boolean shouldBlockNavigation(Uri uri) {
         String host = uri != null ? uri.getHost() : null;
         if (host != null && allowedHost != null && host.equalsIgnoreCase(allowedHost)) {
@@ -141,6 +170,12 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Tecla Play/Pause do controle remoto envia toque direto ao centro do player
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
+            webView.evaluateJavascript("if(window.triggerPlayerTap){window.triggerPlayerTap();}", null);
+            return true;
+        }
+
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (customView != null) {
                 exitCustomFullscreen();
