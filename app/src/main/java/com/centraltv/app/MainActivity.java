@@ -12,6 +12,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -43,10 +44,10 @@ public class MainActivity extends Activity {
         allowedHost = baseUri.getHost();
 
         rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.parseColor("#080B11"));
+        rootLayout.setBackgroundColor(Color.parseColor("#080B12"));
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#080B11"));
+        webView.setBackgroundColor(Color.parseColor("#080B12"));
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
 
@@ -62,6 +63,9 @@ public class MainActivity extends Activity {
     }
 
     private void configureWebView() {
+        // Aceleração de vídeo por hardware (evita tela preta em vários streams)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -80,8 +84,6 @@ public class MainActivity extends Activity {
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-
-        // Ponte nativa para simular toque real no player via controle remoto
         webView.addJavascriptInterface(new TvBridge(), "AndroidTV");
 
         webView.setWebViewClient(new WebViewClient() {
@@ -121,6 +123,21 @@ public class MainActivity extends Activity {
             public void onHideCustomView() {
                 exitCustomFullscreen();
             }
+
+            // Libera DRM (Widevine / Encrypted Media) para canais que ficavam com tela preta e só áudio
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    String[] resources = request.getResources();
+                    for (String res : resources) {
+                        if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(res)) {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID});
+                            return;
+                        }
+                    }
+                    request.deny();
+                });
+            }
         });
     }
 
@@ -131,10 +148,10 @@ public class MainActivity extends Activity {
                 View target = (customView != null) ? customView : webView;
                 if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0) return;
 
-                float clampedX = Math.max(0f, Math.min(1f, xRatio));
-                float clampedY = Math.max(0f, Math.min(1f, yRatio));
-                float x = target.getWidth() * clampedX;
-                float y = target.getHeight() * clampedY;
+                float cx = Math.max(0f, Math.min(1f, xRatio));
+                float cy = Math.max(0f, Math.min(1f, yRatio));
+                float x = target.getWidth() * cx;
+                float y = target.getHeight() * cy;
 
                 long now = SystemClock.uptimeMillis();
                 MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
@@ -149,10 +166,7 @@ public class MainActivity extends Activity {
 
     private boolean shouldBlockNavigation(Uri uri) {
         String host = uri != null ? uri.getHost() : null;
-        if (host != null && allowedHost != null && host.equalsIgnoreCase(allowedHost)) {
-            return false;
-        }
-        return true;
+        return !(host != null && allowedHost != null && host.equalsIgnoreCase(allowedHost));
     }
 
     private void exitCustomFullscreen() {
@@ -168,58 +182,96 @@ public class MainActivity extends Activity {
         enableImmersiveMode();
     }
 
+    /* Captura o controle remoto ANTES do iframe para nenhum player travar os comandos */
     @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // Tecla Play/Pause do controle remoto envia toque direto ao centro do player
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
-            webView.evaluateJavascript("if(window.triggerPlayerTap){window.triggerPlayerTap();}", null);
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        int action = event.getAction();
+
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN) handleBackPress();
             return true;
         }
 
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (customView != null) {
-                exitCustomFullscreen();
-                return true;
+        if (customView != null) {
+            return super.dispatchKeyEvent(event);
+        }
+
+        int jsArrow = 0;
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) jsArrow = 37;
+        else if (code == KeyEvent.KEYCODE_DPAD_UP) jsArrow = 38;
+        else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) jsArrow = 39;
+        else if (code == KeyEvent.KEYCODE_DPAD_DOWN) jsArrow = 40;
+
+        if (jsArrow != 0) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                final int dir = jsArrow;
+                webView.evaluateJavascript("if(window.tvArrow){window.tvArrow(" + dir + ");}", null);
             }
-
-            webView.evaluateJavascript(
-                    "(function(){" +
-                    "var m=document.getElementById('config-modal');" +
-                    "if(m && m.className.indexOf('open')!==-1){document.getElementById('btn-close-config').click();return 'handled';}" +
-                    "var p=document.getElementById('player-overlay');" +
-                    "if(p && p.className.indexOf('open')!==-1){" +
-                    "  if(p.className.indexOf('hud-hidden')!==-1){document.getElementById('btn-show-hud').click();}" +
-                    "  else{document.getElementById('btn-close-player').click();}" +
-                    "  return 'handled';" +
-                    "}" +
-                    "var c=document.getElementById('btn-clear-search');" +
-                    "if(c && c.style.display!=='none'){c.click();return 'handled';}" +
-                    "return 'exit';" +
-                    "})();",
-                    value -> {
-                        if ("\"handled\"".equals(value)) {
-                            return;
-                        }
-                        if (webView.canGoBack()) {
-                            webView.goBack();
-                        } else {
-                            long now = System.currentTimeMillis();
-                            if (now - lastBackPress < 2000) {
-                                finish();
-                            } else {
-                                lastBackPress = now;
-                                Toast.makeText(
-                                        MainActivity.this,
-                                        "Pressione Voltar novamente para sair",
-                                        Toast.LENGTH_SHORT
-                                ).show();
-                            }
-                        }
-                    }
-            );
             return true;
         }
-        return super.onKeyDown(keyCode, event);
+
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                webView.evaluateJavascript("if(window.tvEnter){window.tvEnter();}", null);
+            }
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                webView.evaluateJavascript("if(window.triggerPlayerTap){window.triggerPlayerTap();}", null);
+            }
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_PAGE_UP) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                webView.evaluateJavascript("if(window.tvZap){window.tvZap(1);}", null);
+            }
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_PAGE_DOWN) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                webView.evaluateJavascript("if(window.tvZap){window.tvZap(-1);}", null);
+            }
+            return true;
+        }
+
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void handleBackPress() {
+        if (customView != null) {
+            exitCustomFullscreen();
+            return;
+        }
+
+        webView.evaluateJavascript(
+                "(function(){" +
+                "var p=document.getElementById('player-overlay');" +
+                "if(p && p.className.indexOf('hud-hidden')!==-1){" +
+                "  document.getElementById('btn-show-hud').click();" +
+                "  return 'handled';" +
+                "}" +
+                "return 'exit';" +
+                "})();",
+                value -> {
+                    if ("\"handled\"".equals(value)) return;
+                    long now = System.currentTimeMillis();
+                    if (now - lastBackPress < 2000) {
+                        finish();
+                    } else {
+                        lastBackPress = now;
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Pressione Voltar novamente para sair",
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                }
+        );
     }
 
     private void enableImmersiveMode() {
